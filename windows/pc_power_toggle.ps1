@@ -5,7 +5,9 @@ $configPath = Join-Path $PSScriptRoot 'pc_power_toggle.config.psd1'
 $secretPath = Join-Path $PSScriptRoot 'mqtt_secrets.h'
 $powerOnIcon = Join-Path $PSScriptRoot 'power_on.ico'
 $powerOffIcon = Join-Path $PSScriptRoot 'power_off.ico'
-$startupAwaitingConfirmation = $false
+$powerUnknownIcon = Join-Path $PSScriptRoot 'power_unknown.ico'
+$startRequestMayHaveReached = $false
+$startRequestAccepted = $false
 
 function Show-Notice([string]$Message, [string]$Title = 'Remote PC Power Switch') {
   [void][System.Windows.Forms.MessageBox]::Show(
@@ -24,9 +26,13 @@ function Ask-YesNo([string]$Message, [string]$Title = 'Remote PC Power Switch') 
   )
 }
 
-function Set-ToggleShortcutIcon([bool]$WillShutdown, [string]$ShortcutPath) {
+function Set-ToggleShortcutIcon([ValidateSet('ON', 'OFF', 'UNKNOWN')][string]$NextAction, [string]$ShortcutPath) {
   if (-not (Test-Path -LiteralPath $ShortcutPath)) { return }
-  $iconPath = if ($WillShutdown) { $powerOffIcon } else { $powerOnIcon }
+  $iconPath = switch ($NextAction) {
+    'ON' { $powerOnIcon }
+    'OFF' { $powerOffIcon }
+    default { $powerUnknownIcon }
+  }
   if (-not (Test-Path -LiteralPath $iconPath)) { return }
   $shell = New-Object -ComObject WScript.Shell
   $link = $shell.CreateShortcut($ShortcutPath)
@@ -64,13 +70,18 @@ function Wait-ForRemoteState([string]$TailscaleExe, [string]$PeerName, [bool]$Ex
 
 try {
   if (-not (Test-Path -LiteralPath $configPath)) {
-    Show-Notice 'Copy pc_power_toggle.config.example.psd1 to pc_power_toggle.config.psd1 and edit the settings first. No action was sent.'
+    Show-Notice 'Power switch setup is incomplete. Run windows\install.ps1 from the project and configure pc_power_toggle.config.psd1. No power command was sent.'
     exit 1
   }
-  $config = Import-PowerShellDataFile -LiteralPath $configPath
+  try {
+    $config = Import-PowerShellDataFile -LiteralPath $configPath
+  } catch {
+    Show-Notice 'pc_power_toggle.config.psd1 could not be read. Correct the local configuration before using the switch. No power command was sent.'
+    exit 1
+  }
   foreach ($name in @('TailscalePeer', 'SshHost', 'SshUsername', 'SshPrivateKeyPath', 'AdafruitIoUsername', 'CommandFeed', 'DesktopShortcutName')) {
-    if (-not $config.ContainsKey($name) -or [string]::IsNullOrWhiteSpace([string]$config[$name]) -or [string]$config[$name] -match '(?i)your-|replace-|placeholder') {
-      Show-Notice "Set $name in pc_power_toggle.config.psd1 first. No action was sent."
+    if (-not $config.ContainsKey($name) -or [string]::IsNullOrWhiteSpace([string]$config[$name]) -or [string]$config[$name] -match '(?i)your[-_]|replace[-_]|placeholder') {
+      Show-Notice "Setup is incomplete: set $name in pc_power_toggle.config.psd1 before using the power switch. No power command was sent."
       exit 1
     }
   }
@@ -78,18 +89,20 @@ try {
   $shortcutPath = Join-Path ([Environment]::GetFolderPath('Desktop')) ([string]$config.DesktopShortcutName)
   $tailscaleExe = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
   if (-not (Test-Path -LiteralPath $tailscaleExe)) {
+    Set-ToggleShortcutIcon 'UNKNOWN' $shortcutPath
     Show-Notice 'Tailscale CLI was not found. No action was sent.'
     exit 2
   }
 
   $online = Get-RemotePcOnline $tailscaleExe ([string]$config.TailscalePeer)
   if ($null -eq $online) {
-    Show-Notice 'Could not determine the remote PC state from Tailscale. No action was sent.'
+    Set-ToggleShortcutIcon 'UNKNOWN' $shortcutPath
+    Show-Notice 'Tailscale on this PC cannot confirm JAZZ status. The shortcut now shows ?. Reconnect Tailscale and try again; no power command was sent.'
     exit 3
   }
 
   if ($online) {
-    Set-ToggleShortcutIcon $true $shortcutPath
+    Set-ToggleShortcutIcon 'OFF' $shortcutPath
     $answer = Ask-YesNo 'The remote PC is online in Tailscale. Shut it down over SSH?'
     if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { exit 0 }
 
@@ -104,11 +117,19 @@ try {
     $sshExitCode = $LASTEXITCODE
     if ($sshExitCode -eq 0 -or $sshExitCode -eq 255) {
       if (Wait-ForRemoteState $tailscaleExe ([string]$config.TailscalePeer) $false 180) {
-        Set-ToggleShortcutIcon $false $shortcutPath
+        Set-ToggleShortcutIcon 'ON' $shortcutPath
         Show-Notice 'The remote PC is offline in Tailscale. The shortcut now shows ON.'
       } elseif ($sshExitCode -eq 0) {
+        $lastState = Get-RemotePcOnline $tailscaleExe ([string]$config.TailscalePeer)
+        if ($null -eq $lastState) { Set-ToggleShortcutIcon 'UNKNOWN' $shortcutPath }
+        elseif ($lastState) { Set-ToggleShortcutIcon 'OFF' $shortcutPath }
+        else { Set-ToggleShortcutIcon 'ON' $shortcutPath }
         Show-Notice 'The shutdown command was sent, but the stopped state was not confirmed.'
       } else {
+        $lastState = Get-RemotePcOnline $tailscaleExe ([string]$config.TailscalePeer)
+        if ($null -eq $lastState) { Set-ToggleShortcutIcon 'UNKNOWN' $shortcutPath }
+        elseif ($lastState) { Set-ToggleShortcutIcon 'OFF' $shortcutPath }
+        else { Set-ToggleShortcutIcon 'ON' $shortcutPath }
         Show-Notice 'The SSH result is uncertain and shutdown was not confirmed. Check the PC state before retrying.'
       }
     } else {
@@ -117,15 +138,16 @@ try {
     exit 0
   }
 
-  Set-ToggleShortcutIcon $false $shortcutPath
+  Set-ToggleShortcutIcon 'ON' $shortcutPath
   Start-Sleep -Seconds 3
   $online = Get-RemotePcOnline $tailscaleExe ([string]$config.TailscalePeer)
   if ($null -eq $online) {
+    Set-ToggleShortcutIcon 'UNKNOWN' $shortcutPath
     Show-Notice 'Could not recheck Tailscale. No start request was sent.'
     exit 5
   }
   if ($online) {
-    Set-ToggleShortcutIcon $true $shortcutPath
+    Set-ToggleShortcutIcon 'OFF' $shortcutPath
     Show-Notice 'The remote PC is already online. No start request was sent.'
     exit 0
   }
@@ -140,26 +162,41 @@ try {
     '^\s*#define\s+MQTT_DEVICE_PASSWORD\s+"([^"\r\n]+)"\s*(?://.*)?$',
     [System.Text.RegularExpressions.RegexOptions]::Multiline
   )
-  if (-not $keyMatch.Success -or $keyMatch.Groups[1].Value -match '(?i)your-|placeholder|change_me|replace') {
+  if (-not $keyMatch.Success -or $keyMatch.Groups[1].Value -match '(?i)your[-_]|placeholder|change_me|replace') {
     Show-Notice 'The Adafruit IO key in mqtt_secrets.h is not configured. No start request was sent.'
     exit 7
   }
 
-  $startupAwaitingConfirmation = $true
   $aioKey = $keyMatch.Groups[1].Value
   $body = @{ value = '1' } | ConvertTo-Json -Compress
   $aioUser = [Uri]::EscapeDataString([string]$config.AdafruitIoUsername)
   $feed = [Uri]::EscapeDataString([string]$config.CommandFeed)
   $uri = "https://io.adafruit.com/api/v2/$aioUser/feeds/$feed/data"
+  $startRequestMayHaveReached = $true
   $null = Invoke-RestMethod -Uri $uri -Method Post -Headers @{ 'X-AIO-Key' = $aioKey } -ContentType 'application/json' -Body $body -TimeoutSec 10
+  $startRequestMayHaveReached = $false
+  $startRequestAccepted = $true
 
   if (Wait-ForRemoteState $tailscaleExe ([string]$config.TailscalePeer) $true 300) {
-    Set-ToggleShortcutIcon $true $shortcutPath
-    $startupAwaitingConfirmation = $false
+    Set-ToggleShortcutIcon 'OFF' $shortcutPath
+    $startRequestAccepted = $false
     Show-Notice 'The remote PC is back online in Tailscale. The shortcut now shows OFF.'
+  } else {
+    $lastState = Get-RemotePcOnline $tailscaleExe ([string]$config.TailscalePeer)
+    if ($null -eq $lastState) { Set-ToggleShortcutIcon 'UNKNOWN' $shortcutPath }
+    elseif ($lastState) { Set-ToggleShortcutIcon 'OFF' $shortcutPath }
+    else { Set-ToggleShortcutIcon 'ON' $shortcutPath }
+    $startRequestAccepted = $false
+    Show-Notice 'The start request was accepted, but JAZZ was not confirmed online within 5 minutes. Check its state before trying again; the request was not repeated.'
   }
 } catch {
-  if (-not $startupAwaitingConfirmation) {
-    Show-Notice 'The operation did not complete. Check the remote PC state before retrying.'
+  if ($startRequestAccepted) {
+    Set-ToggleShortcutIcon 'UNKNOWN' $shortcutPath
+    Show-Notice 'Adafruit IO accepted the start request, but the result could not be confirmed. Check JAZZ before trying again; do not send another power pulse yet.'
+  } elseif ($startRequestMayHaveReached) {
+    Set-ToggleShortcutIcon 'UNKNOWN' $shortcutPath
+    Show-Notice 'The start request result is uncertain. Check JAZZ before trying again; do not send another power pulse yet.'
+  } else {
+    Show-Notice 'The operation did not complete. No additional power command was sent. Check the remote PC state before retrying.'
   }
 }

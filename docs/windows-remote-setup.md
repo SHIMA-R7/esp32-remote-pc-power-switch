@@ -2,19 +2,28 @@
 
 The optional Windows shortcut combines a Tailscale peer check with Windows OpenSSH:
 
-- Peer online: ask for confirmation, then run shutdown.exe /s /t 0 through SSH.
-- Peer offline: send one Adafruit IO command and wait for Tailscale to report the peer online.
-- The shortcut icon indicates the next action; it is not an independent power sensor.
+- Peer online: show the OFF icon, ask for confirmation, then run `shutdown.exe /s /t 0` through SSH.
+- Peer offline: show the ON icon, send one Adafruit IO command, and wait silently for Tailscale to report the peer online. After confirmation, change to the OFF icon and show success. If the five-minute wait expires, show a timeout message and do not resend the pulse.
+- If Tailscale is not in `Running` state or the peer cannot be identified exactly, show a `?` icon and send no power command. Do not treat a Tailscale error as proof that the PC is off.
+- The shortcut icon is synchronized every 20 seconds while the user is signed in, and after sign-in. This checks Tailscale reachability; it is not a motherboard power sensor. If Tailscale is unavailable, the icon changes to `?`.
 
 ## Configure the shortcut
 
-1. Run windows/install.ps1. It installs the helper, creates placeholder configuration files, generates generic ON/OFF icons, and creates a desktop shortcut.
-2. Edit %LOCALAPPDATA%\PCPowerSwitch\pc_power_toggle.config.psd1. Set TailscalePeer, SshHost, SshUsername, and SshPrivateKeyPath to your own values.
-3. Edit %LOCALAPPDATA%\PCPowerSwitch\mqtt_secrets.h with your Adafruit IO username and active key.
-4. Keep the configuration file, real secrets header, and SSH private key local.
+1. Run `windows/install.ps1`. It installs the helper, the ON/OFF switch icons, and a hidden icon monitor in the current user's Startup folder. Re-running it refreshes the scripts and shortcut without overwriting existing configuration or credentials.
+2. Edit `%LOCALAPPDATA%\PCPowerSwitch\pc_power_toggle.config.psd1`. Set `TailscalePeer`, `SshHost`, `SshUsername`, `SshPrivateKeyPath`, `AdafruitIoUsername`, `CommandFeed`, and `DesktopShortcutName` for your setup.
+3. Put the real Adafruit IO key in `%LOCALAPPDATA%\PCPowerSwitch\mqtt_secrets.h`. The installer only creates an example file; it does not invent or retrieve credentials.
+4. Keep the configuration file, real secrets header, and SSH private key local. Never commit them.
 
 The SSH public key must be installed in the target Windows account's authorized_keys, and the target must have Windows OpenSSH Server enabled. Use the Tailscale DNS name for both peer and SSH host when available.
 
 ## Test safely
 
-Confirm the target is online before testing shutdown. Confirm it is fully offline before testing startup. The start request is a physical power-button pulse and can turn an already-running PC off.
+The icon monitor is started at sign-in and while the installer is running. It can be stopped by deleting `PCPowerSwitch Icon Sync.lnk` from the user's Startup folder and ending the hidden `refresh_toggle_icon.ps1` PowerShell process (or by signing out). The monitor does not send power commands.
+
+Before testing shutdown, confirm the target is online and SSH identifies it as the expected Windows PC. Before testing startup, confirm the target is actually off. The start request is a physical power-button pulse and can turn an already-running PC off. If an Adafruit IO request times out, check the PC before trying again.
+
+## Troubleshooting
+
+- If clicking the shortcut reports incomplete setup, check that `%LOCALAPPDATA%\PCPowerSwitch\pc_power_toggle.config.psd1` and `%LOCALAPPDATA%\PCPowerSwitch\mqtt_secrets.h` exist and contain real local settings. The installer creates example files, but does not supply private credentials. If either file is missing, the helper stops before sending a power request.
+- If Tailscale reports `NoState`, is still starting, or cannot identify exactly one peer, the helper shows `?` and sends no power command. Reconnect Tailscale on the controller PC first. Do not treat an unavailable Tailscale status as proof that JAZZ is off.
+- The icon monitor updates every 20 seconds. When Tailscale is healthy, JAZZ online maps to the OFF button (shutdown is next), and JAZZ offline maps to the ON button (startup is next). When Tailscale is unavailable, it maps to `?` rather than leaving an old ON/OFF label in place.
