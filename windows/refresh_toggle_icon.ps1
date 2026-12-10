@@ -1,9 +1,10 @@
-param(
+﻿param(
   [switch]$Once
 )
 
 $ErrorActionPreference = 'Stop'
-Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
+Add-Type -AssemblyName System.Web.Extensions
+$script:jsonSerializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
 $configPath = Join-Path $PSScriptRoot 'pc_power_toggle.config.psd1'
 $tailscaleExe = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
 $powerOnIcon = Join-Path $PSScriptRoot 'power_on.ico'
@@ -24,6 +25,27 @@ public static class PCPowerSwitchShellNotify {
 "@
 }
 
+$script:loadedConfig = $null
+$script:configLoadReason = 'configuration-missing'
+if (Test-Path -LiteralPath $configPath) {
+  try {
+    $configText = [System.IO.File]::ReadAllText($configPath, [System.Text.Encoding]::UTF8)
+    function Get-ConfigString([string]$Text, [string]$Name) {
+      $pattern = '(?m)^\s*' + [regex]::Escape($Name) + '\s*=\s*[''"](?<value>[^''"]*)[''"]'
+      $match = [regex]::Match($Text, $pattern)
+      if (-not $match.Success) { throw "configuration-value-missing:$Name" }
+      return $match.Groups['value'].Value
+    }
+    $script:loadedConfig = @{
+      TailscalePeer = Get-ConfigString $configText 'TailscalePeer'
+      DesktopShortcutName = Get-ConfigString $configText 'DesktopShortcutName'
+    }
+    $script:configLoadReason = ''
+  } catch {
+    $script:configLoadReason = '{0}: {1}' -f $_.Exception.GetType().Name, ($_.Exception.Message -replace '[\r\n]+', ' ')
+  }
+}
+
 function Write-MonitorLog([string]$Message) {
   try {
     if ((Test-Path -LiteralPath $logPath) -and (Get-Item -LiteralPath $logPath).Length -gt 32768) {
@@ -31,6 +53,11 @@ function Write-MonitorLog([string]$Message) {
     }
     Add-Content -LiteralPath $logPath -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $Message" -Encoding utf8
   } catch { }
+}
+
+function Test-PeerReachable([string]$PeerName) {
+  $pingLines = @(& $tailscaleExe ping --c 1 --timeout=2s --until-direct=false $PeerName 2>$null)
+  return ($LASTEXITCODE -eq 0 -and (($pingLines -join [Environment]::NewLine) -match '(?im)^pong from\s'))
 }
 
 function Get-NextAction([string]$PeerName) {
@@ -46,25 +73,35 @@ function Get-NextAction([string]$PeerName) {
       return 'UNKNOWN'
     }
 
-    $status = ($statusLines -join [Environment]::NewLine) | ConvertFrom-Json
-    if ($status.BackendState -ne 'Running' -or $null -eq $status.Peer) {
+    $status = $script:jsonSerializer.DeserializeObject(($statusLines -join [Environment]::NewLine))
+    if ($status['BackendState'] -ne 'Running' -or $null -eq $status['Peer']) {
       $script:statusReason = 'tailscale-backend-not-running'
       return 'UNKNOWN'
     }
 
     $escapedPeer = [regex]::Escape($PeerName.TrimEnd('.'))
-    $peerMatches = @($status.Peer.PSObject.Properties | ForEach-Object { $_.Value } | Where-Object {
-      $_.HostName -ieq $PeerName -or $_.DNSName -match "(?i)^$escapedPeer(?:\.|$)"
+    $peerMatches = @($status['Peer'].Values | Where-Object {
+      $_['HostName'] -ieq $PeerName -or $_['DNSName'] -match "(?i)^$escapedPeer(?:\.|$)"
     })
-    if ($peerMatches.Count -ne 1 -or $null -eq $peerMatches[0].Online) {
+    if ($peerMatches.Count -ne 1) {
       $script:statusReason = 'peer-not-unique-or-status-missing'
       return 'UNKNOWN'
     }
 
-    if ([bool]$peerMatches[0].Online) {
-      $script:statusReason = 'peer-online'
+    if (Test-PeerReachable $PeerName) {
+      $script:statusReason = 'peer-reachable'
       return 'OFF'
     }
+
+    if ($null -eq $peerMatches[0]['Online']) {
+      $script:statusReason = 'peer-status-missing-and-unreachable'
+      return 'UNKNOWN'
+    }
+    if ([bool]$peerMatches[0]['Online']) {
+      $script:statusReason = 'peer-online-but-unreachable'
+      return 'UNKNOWN'
+    }
+
     $script:statusReason = 'peer-offline'
     return 'ON'
   } catch {
@@ -104,7 +141,13 @@ function Update-ShortcutIcon {
       return 'UNKNOWN'
     }
 
-    $config = Import-PowerShellDataFile -LiteralPath $configPath
+    if ($null -eq $script:loadedConfig) {
+      $script:statusReason = 'configuration-load-failed: {0}' -f $script:configLoadReason
+      Set-ShortcutIcon 'UNKNOWN' $shortcutPath
+      return 'UNKNOWN'
+    }
+
+    $config = $script:loadedConfig
     if (-not $config.ContainsKey('TailscalePeer') -or -not $config.ContainsKey('DesktopShortcutName') -or
         [string]::IsNullOrWhiteSpace([string]$config.TailscalePeer) -or
         [string]::IsNullOrWhiteSpace([string]$config.DesktopShortcutName)) {

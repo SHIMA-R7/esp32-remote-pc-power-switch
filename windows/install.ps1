@@ -20,13 +20,35 @@ if (-not (Test-Path -LiteralPath $configPath)) {
   Copy-Item -LiteralPath $configExample -Destination $configPath
 }
 
+# Windows PowerShell 5.1 reads BOM-less UTF-8 as the active ANSI code page.
+# Preserve existing settings while making non-ASCII values (such as shortcut names) readable.
+$configBytes = [System.IO.File]::ReadAllBytes($configPath)
+$hasEncodingBom = $false
+if ($configBytes.Length -ge 3 -and $configBytes[0] -eq 0xEF -and $configBytes[1] -eq 0xBB -and $configBytes[2] -eq 0xBF) {
+  $hasEncodingBom = $true
+} elseif ($configBytes.Length -ge 2 -and
+  (($configBytes[0] -eq 0xFF -and $configBytes[1] -eq 0xFE) -or
+   ($configBytes[0] -eq 0xFE -and $configBytes[1] -eq 0xFF))) {
+  $hasEncodingBom = $true
+} elseif ($configBytes.Length -ge 4 -and
+  (($configBytes[0] -eq 0x00 -and $configBytes[1] -eq 0x00 -and $configBytes[2] -eq 0xFE -and $configBytes[3] -eq 0xFF) -or
+   ($configBytes[0] -eq 0xFF -and $configBytes[1] -eq 0xFE -and $configBytes[2] -eq 0x00 -and $configBytes[3] -eq 0x00))) {
+  $hasEncodingBom = $true
+}
+if (-not $hasEncodingBom) {
+  $strictUtf8 = [System.Text.UTF8Encoding]::new($false, $true)
+  $configText = [System.IO.File]::ReadAllText($configPath, $strictUtf8)
+  $utf8WithBom = [System.Text.UTF8Encoding]::new($true)
+  [System.IO.File]::WriteAllText($configPath, $configText, $utf8WithBom)
+}
+
 $secretPath = Join-Path $installDir 'mqtt_secrets.h'
 $secretExample = Join-Path $repoRoot 'firmware\esp32_pc_switch\mqtt_secrets.example.h'
 if (-not (Test-Path -LiteralPath $secretPath)) {
   Copy-Item -LiteralPath $secretExample -Destination $secretPath
 }
 
-$config = Import-PowerShellDataFile -LiteralPath $configPath
+$config = Microsoft.PowerShell.Utility\Import-PowerShellDataFile -LiteralPath $configPath
 $shortcutName = [string]$config.DesktopShortcutName
 if ([string]::IsNullOrWhiteSpace($shortcutName)) { $shortcutName = 'Remote PC Power Switch.lnk' }
 $shortcutPath = Join-Path ([Environment]::GetFolderPath('Desktop')) $shortcutName

@@ -1,4 +1,4 @@
-@{
+﻿@{
   # Tailscale peer name used to determine reachability.
   TailscalePeer = 'your-pc-hostname'
 

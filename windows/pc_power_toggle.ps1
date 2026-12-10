@@ -52,8 +52,14 @@ function Get-RemotePcOnline([string]$TailscaleExe, [string]$PeerName) {
     $matches = @($status.Peer.PSObject.Properties | ForEach-Object { $_.Value } | Where-Object {
       $_.HostName -ieq $PeerName -or $_.DNSName -match "(?i)^$escapedPeer(?:\.|$)"
     })
-    if ($matches.Count -ne 1 -or $null -eq $matches[0].Online) { return $null }
-    return [bool]$matches[0].Online
+    if ($matches.Count -ne 1) { return $null }
+
+    $pingLines = @(& $TailscaleExe ping --c 1 --timeout=2s --until-direct=false $PeerName 2>$null)
+    if ($LASTEXITCODE -eq 0 -and (($pingLines -join [Environment]::NewLine) -match '(?im)^pong from\s')) {
+      return $true
+    }
+    if ($null -eq $matches[0].Online -or [bool]$matches[0].Online) { return $null }
+    return $false
   } catch {
     return $null
   }
@@ -75,7 +81,7 @@ try {
     exit 1
   }
   try {
-    $config = Import-PowerShellDataFile -LiteralPath $configPath
+    $config = Microsoft.PowerShell.Utility\Import-PowerShellDataFile -LiteralPath $configPath
   } catch {
     Show-Notice 'pc_power_toggle.config.psd1 could not be read. Correct the local configuration before using the switch. No power command was sent.'
     exit 1
