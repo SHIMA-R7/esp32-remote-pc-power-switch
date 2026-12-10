@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
 Add-Type -AssemblyName System.Windows.Forms
 
 $configPath = Join-Path $PSScriptRoot 'pc_power_toggle.config.psd1'

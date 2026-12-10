@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $installDir = Join-Path $env:LOCALAPPDATA 'PCPowerSwitch'
 New-Item -ItemType Directory -Path $installDir -Force | Out-Null
@@ -59,6 +60,7 @@ foreach ($oldMonitor in $oldMonitors) {
 }
 if ($oldMonitors.Count -gt 0) { Start-Sleep -Seconds 1 }
 
+$null = & $refreshScript -Once
 $monitorArguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $refreshScript + '"'
 Start-Process -FilePath $powershellExe -ArgumentList $monitorArguments -WindowStyle Hidden
 
